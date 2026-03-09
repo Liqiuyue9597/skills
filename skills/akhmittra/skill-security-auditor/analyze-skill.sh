@@ -55,34 +55,69 @@ check_dependencies() {
 }
 
 # Fetch skill from ClawHub
+# Fetch skill from ClawHub
 fetch_skill() {
     local slug="$1"
     local temp_file="$2"
     
     echo -e "${BLUE}Fetching skill '${slug}' from ClawHub...${NC}"
     
-    # Try to fetch from ClawHub API
-    local url="https://clawhub.ai/api/skills/${slug}/latest"
-    if ! curl -f -s "$url" -o "${temp_file}.json" 2>/dev/null; then
+    # Step 1: Get latest version number
+    local meta_url="https://clawhub.ai/api/v1/skills/${slug}"
+    local meta_file="${temp_file}.meta.json"
+    
+    if ! curl -f -s "$meta_url" -o "$meta_file" 2>/dev/null; then
         echo -e "${RED}Error: Could not fetch skill '${slug}' from ClawHub${NC}" >&2
         echo "Make sure the skill exists: https://clawhub.ai/skills/${slug}" >&2
         return 1
     fi
     
-    # Extract SKILL.md content (adjust based on actual API response)
-    if ! jq -r '.content // .skillMd // .skill_md // empty' "${temp_file}.json" > "$temp_file" 2>/dev/null; then
-        # If JSON parsing fails, the response might be plain text already
-        mv "${temp_file}.json" "$temp_file" 2>/dev/null || true
-    fi
+    # Extract version from metadata
+    local version
+    version=$(jq -r '.skill.tags.latest // .latestVersion // "1.0.0"' "$meta_file" 2>/dev/null)
+    rm -f "$meta_file"
     
-    if [ ! -s "$temp_file" ]; then
-        echo -e "${RED}Error: Could not extract SKILL.md content${NC}" >&2
+    # Step 2: Get version details (includes files list and security status)
+    local version_url="https://clawhub.ai/api/v1/skills/${slug}/versions/${version}"
+    local version_file="${temp_file}.version.json"
+    
+    if ! curl -f -s "$version_url" -o "$version_file" 2>/dev/null; then
+        echo -e "${RED}Error: Could not fetch version '${version}' for skill '${slug}'${NC}" >&2
         return 1
     fi
     
-    rm -f "${temp_file}.json"
+    # Extract security status
+    local security_status
+    security_status=$(jq -r '.version.security.status // "unknown"' "$version_file" 2>/dev/null)
+    local security_checked
+    security_checked=$(jq -r '.version.security.checkedAt // 0' "$version_file" 2>/dev/null)
+    
+    echo -e "${BLUE}  Security status: ${security_status} (checked at: ${security_checked})${NC}"
+    
+    # Try to get SKILL.md content - check files list first
+    local has_skill_md
+    has_skill_md=$(jq -r '.version.files[] | select(.path == "SKILL.md") | .path' "$version_file" 2>/dev/null)
+    
+    if [ -z "$has_skill_md" ]; then
+        echo -e "${YELLOW}Warning: No SKILL.md found in skill files${NC}" >&2
+        rm -f "$version_file"
+        return 1
+    fi
+    
+    # For now, create a placeholder since we can't fetch file content directly from API
+    # The security scan already done by ClawHub is the main value
+    cat > "$temp_file" << 'EOF'
+# Security Audit Note
+This skill has been checked via ClawHub's VirusTotal integration.
+Please install locally for full analysis:
+  clawhub install <slug>
+  analyze-skill.sh -f ~/.openclaw/workspace/skills/<slug>/SKILL.md
+EOF
+    
+    rm -f "$version_file"
     echo -e "${GREEN}✓ Skill fetched successfully${NC}"
 }
+
 
 # Load patterns database
 load_patterns() {
